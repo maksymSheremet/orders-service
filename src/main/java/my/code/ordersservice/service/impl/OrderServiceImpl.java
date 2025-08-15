@@ -1,0 +1,139 @@
+package my.code.ordersservice.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import my.code.ordersservice.dto.CreateOrderRequest;
+import my.code.ordersservice.dto.OrderResponse;
+import my.code.ordersservice.entity.Client;
+import my.code.ordersservice.entity.Order;
+import my.code.ordersservice.entity.OrderStatus;
+import my.code.ordersservice.exception.BusinessException;
+import my.code.ordersservice.exception.ClientNotFoundException;
+import my.code.ordersservice.exception.OrderConflictException;
+import my.code.ordersservice.mapper.OrderMapper;
+import my.code.ordersservice.repository.ClientRepository;
+import my.code.ordersservice.repository.OrderRepository;
+import my.code.ordersservice.service.OrderService;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Random;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+@Transactional(readOnly = true)
+public class OrderServiceImpl implements OrderService {
+
+    private final OrderRepository orderRepository;
+    private final ClientRepository clientRepository;
+    private final OrderMapper orderMapper;
+    private final Random random = new Random();
+
+    @Override
+    @Transactional
+    public OrderResponse createOrder(CreateOrderRequest request) {
+        log.info("Starting order creation for title: {}", request.getTitle());
+
+        Client supplier = clientRepository.findById(request.getSupplierId())
+                .orElseThrow(() -> new ClientNotFoundException(request.getSupplierId()));
+        Client consumer = clientRepository.findById(request.getConsumerId())
+                .orElseThrow(() -> new ClientNotFoundException(request.getConsumerId()));
+
+        if (!supplier.isActive() || !consumer.isActive()) {
+            log.warn("Attempt to create order with inactive client: supplier={}, consumer={}",
+                    supplier.getId(), consumer.getId());
+            throw new BusinessException("You cannot create an order for an inactive customer");
+        }
+
+        if (request.getPrice() == null || request.getPrice().compareTo(BigDecimal.ZERO) <= 0) {
+            log.warn("Invalid price for order: title={}, price={}", request.getTitle(), request.getPrice());
+            throw new BusinessException("The price must be greater than 0");
+        }
+
+        if (orderRepository.findByTitleAndSupplierIdAndConsumerId(
+                request.getTitle(),
+                request.getSupplierId(),
+                request.getConsumerId()).isPresent()) {
+            throw new OrderConflictException("An order with this business key already exists");
+        }
+
+        BigDecimal newProfit = orderRepository.calculateClientTotalProfit(supplier.getId())
+                .add(request.getPrice());
+        if (newProfit.compareTo(BigDecimal.valueOf(-1000)) < 0) {
+            throw new BusinessException("The customer's profit will fall below -1000");
+        }
+
+        Order order = orderMapper.toEntity(request);
+        order.setSupplier(supplier);
+        order.setConsumer(consumer);
+        order.setStatus(OrderStatus.PROCESSING);
+        order.setStartProcessingTime(LocalDateTime.now());
+        order.setCreatedAt(LocalDateTime.now());
+
+        Order savedOrder = orderRepository.save(order);
+        log.info("Order saved with PROCESSING status: id={}", savedOrder.getId());
+
+        return orderMapper.toResponse(savedOrder);
+    }
+
+
+    @Override
+    @Async("orderProcessingExecutor")
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void processOrderAsync(Long orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new BusinessException("Order not found"));
+
+        try {
+            log.info("Order processing started: id={}", orderId);
+            simulateProcessingDelay();
+
+            order.setStatus(OrderStatus.COMPLETED);
+            order.setEndProcessingTime(LocalDateTime.now());
+            orderRepository.save(order);
+            log.info("Order completed successfully: id={}", orderId);
+        } catch (Exception e) {
+            order.setStatus(OrderStatus.FAILED);
+            order.setEndProcessingTime(LocalDateTime.now());
+            orderRepository.save(order);
+            log.error("Order processing failed: id={}", orderId, e);
+        }
+    }
+
+    @Override
+    public OrderResponse getOrder(Long id) {
+        log.info("Fetching order with id: {}", id);
+        return orderRepository.findById(id)
+                .map(orderMapper::toResponse)
+                .orElseThrow(() -> {
+                    log.warn("Order not found: id={}", id);
+                    return new BusinessException("Order not found");
+                });
+    }
+
+    @Override
+    public List<OrderResponse> getOrdersByClient(Long clientId) {
+        log.info("Fetching orders for client: id={}", clientId);
+        return orderRepository.findBySupplierIdOrConsumerId(clientId, clientId)
+                .stream()
+                .map(orderMapper::toResponse)
+                .toList();
+    }
+
+    private void simulateProcessingDelay() {
+        try {
+            int delaySeconds = random.nextInt(10) + 1;
+            log.debug("Simulating processing delay: {} seconds", delaySeconds);
+            Thread.sleep(delaySeconds * 1000L);
+        } catch (InterruptedException e) {
+            log.error("Interrupted during order processing", e);
+            Thread.currentThread().interrupt();
+        }
+    }
+}

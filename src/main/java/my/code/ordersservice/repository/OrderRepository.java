@@ -22,7 +22,8 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
                 CASE WHEN o.supplier.id = :clientId THEN o.price ELSE -o.price END
             ), 0)
             FROM Order o
-            WHERE o.supplier.id = :clientId OR o.consumer.id = :clientId
+            WHERE (o.supplier.id = :clientId OR o.consumer.id = :clientId)
+            AND o.status = 'COMPLETED'
             """)
     BigDecimal calculateClientTotalProfit(@Param("clientId") Long clientId);
 }

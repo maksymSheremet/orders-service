@@ -63,12 +63,6 @@ public class OrderServiceImpl implements OrderService {
             throw new OrderConflictException("An order with this business key already exists");
         }
 
-        BigDecimal newProfit = orderRepository.calculateClientTotalProfit(supplier.getId())
-                .add(request.getPrice());
-        if (newProfit.compareTo(BigDecimal.valueOf(-1000)) < 0) {
-            throw new BusinessException("The customer's profit will fall below -1000");
-        }
-
         Order order = orderMapper.toEntity(request);
         order.setSupplier(supplier);
         order.setConsumer(consumer);
@@ -90,14 +84,49 @@ public class OrderServiceImpl implements OrderService {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new BusinessException("Order not found"));
 
+        Client supplier = clientRepository.findById(order.getSupplier().getId()).orElseThrow();
+        Client consumer = clientRepository.findById(order.getConsumer().getId()).orElseThrow();
+
+        if (!supplier.isActive() || !consumer.isActive()) {
+            log.warn("Order processing failed due to inactive client: supplier={}, consumer={}",
+                    supplier.getId(), consumer.getId());
+            order.setStatus(OrderStatus.FAILED);
+            order.setEndProcessingTime(LocalDateTime.now());
+            orderRepository.save(order);
+            return;
+        }
+
         try {
             log.info("Order processing started: id={}", orderId);
+
+            BigDecimal supplierCurrentProfit = orderRepository.calculateClientTotalProfit(order.getSupplier().getId());
+            BigDecimal consumerCurrentProfit = orderRepository.calculateClientTotalProfit(order.getConsumer().getId());
+
+            BigDecimal supplierNewProfit = supplierCurrentProfit.add(order.getPrice());
+            BigDecimal consumerNewProfit = consumerCurrentProfit.subtract(order.getPrice());
+
+            if (supplierNewProfit.compareTo(BigDecimal.valueOf(-1000)) < 0 ||
+                consumerNewProfit.compareTo(BigDecimal.valueOf(-1000)) < 0) {
+
+                log.warn("Blocking order {} because client's profit will fall below -1000. " +
+                         "Supplier: {} -> {}, Consumer: {} -> {}",
+                        orderId, supplierCurrentProfit, supplierNewProfit,
+                        consumerCurrentProfit, consumerNewProfit);
+
+                order.setStatus(OrderStatus.FAILED);
+                order.setEndProcessingTime(LocalDateTime.now());
+                orderRepository.save(order);
+                return;
+            }
+
             simulateProcessingDelay();
 
             order.setStatus(OrderStatus.COMPLETED);
             order.setEndProcessingTime(LocalDateTime.now());
             orderRepository.save(order);
-            log.info("Order completed successfully: id={}", orderId);
+            log.info("Order completed successfully: id={}, supplier profit: {} -> {}, consumer profit: {} -> {}",
+                    orderId, supplierCurrentProfit, supplierNewProfit,
+                    consumerCurrentProfit, consumerNewProfit);
         } catch (Exception e) {
             order.setStatus(OrderStatus.FAILED);
             order.setEndProcessingTime(LocalDateTime.now());
@@ -132,8 +161,9 @@ public class OrderServiceImpl implements OrderService {
             log.debug("Simulating processing delay: {} seconds", delaySeconds);
             Thread.sleep(delaySeconds * 1000L);
         } catch (InterruptedException e) {
-            log.error("Interrupted during order processing", e);
+            log.warn("Processing delay interrupted for thread: {}", Thread.currentThread().getName());
             Thread.currentThread().interrupt();
+            throw new BusinessException("Order processing was interrupted");
         }
     }
 }

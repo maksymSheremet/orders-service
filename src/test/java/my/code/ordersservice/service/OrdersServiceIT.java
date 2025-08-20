@@ -146,8 +146,6 @@ class OrdersServiceIT {
                     .anyMatch(o -> o.getStatus() == OrderStatus.COMPLETED);
         });
 
-        log.info("=== DEBUGGING PROFIT CALCULATION AFTER FIRST ORDER ===");
-
         BigDecimal supplierProfitAfterFirst = webTestClient.get()
                 .uri("/api/clients/{id}/profit", supplierId)
                 .exchange()
@@ -176,31 +174,14 @@ class OrdersServiceIT {
         secondRequest.setConsumerId(supplierId);
         secondRequest.setPrice(BigDecimal.valueOf(200));
 
-        log.info("Second order: supplier={} (consumer), consumer={} (supplier), price=200", consumerId, supplierId);
-        log.info("Expected new profits: supplier={} -> {}, consumer={} -> {}",
-                supplierProfitAfterFirst, supplierProfitAfterFirst.subtract(BigDecimal.valueOf(200)),
-                consumerProfitAfterFirst, consumerProfitAfterFirst.add(BigDecimal.valueOf(200)));
-
         webTestClient.post()
                 .uri("/api/orders")
                 .bodyValue(secondRequest)
                 .exchange()
-                .expectStatus().isAccepted();
+                .expectStatus().isBadRequest();
 
-        await().atMost(Duration.ofSeconds(15)).until(() -> {
-            return orderRepository.findAll().stream()
-                    .filter(o -> o.getTitle().equals("SecondOrder"))
-                    .anyMatch(o -> o.getStatus() == OrderStatus.COMPLETED || o.getStatus() == OrderStatus.FAILED);
-        });
+        assertThat(orderRepository.count()).isEqualTo(1);
 
-        assertThat(orderRepository.count()).isEqualTo(2);
-
-        Order secondOrder = orderRepository.findAll().stream()
-                .filter(o -> o.getTitle().equals("SecondOrder"))
-                .findFirst()
-                .orElseThrow();
-
-        log.info("Second order status: {}", secondOrder.getStatus());
         BigDecimal supplierProfitAfter = webTestClient.get()
                 .uri("/api/clients/{id}/profit", supplierId)
                 .exchange()
@@ -220,7 +201,6 @@ class OrdersServiceIT {
         log.info("After second order - Supplier profit: {}, Consumer profit: {}",
                 supplierProfitAfter, consumerProfitAfter);
 
-        assertThat(secondOrder.getStatus()).isEqualTo(OrderStatus.FAILED);
         assertThat(supplierProfitAfter).isEqualByComparingTo(BigDecimal.valueOf(-900));
         assertThat(consumerProfitAfter).isEqualByComparingTo(BigDecimal.valueOf(900));
     }

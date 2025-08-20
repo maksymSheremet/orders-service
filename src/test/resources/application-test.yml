@@ -1,5 +1,9 @@
 
 spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5435/orders_db
+    username: orders
+    password: orders
   jpa:
     hibernate:
       ddl-auto: create-drop
@@ -9,16 +13,14 @@ spring:
         format_sql: true
   mvc:
     async:
-      request-timeout: 60000 # 60 секунд для асинхронних запитів
+      request-timeout: 60000
 
-# Налаштування для debugging
 logging:
   level:
     my.code.ordersservice: DEBUG
     org.hibernate.SQL: DEBUG
     org.hibernate.type.descriptor.sql.BasicBinder: TRACE
 
-# Збільшуємо timeout для тестів
 server:
   tomcat:
     connection-timeout: 30s

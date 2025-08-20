@@ -63,6 +63,19 @@ public class OrderServiceImpl implements OrderService {
             throw new OrderConflictException("An order with this business key already exists");
         }
 
+        BigDecimal supplierProfit = orderRepository.calculateClientTotalProfit(supplier.getId());
+        BigDecimal consumerProfit = orderRepository.calculateClientTotalProfit(consumer.getId());
+
+        BigDecimal supplierNewProfit = supplierProfit.add(request.getPrice());
+        BigDecimal consumerNewProfit = consumerProfit.subtract(request.getPrice());
+
+        if (supplierNewProfit.compareTo(BigDecimal.valueOf(-1000)) < 0 ||
+            consumerNewProfit.compareTo(BigDecimal.valueOf(-1000)) < 0) {
+            log.warn("Blocking order creation: supplier profit {} -> {}, consumer profit {} -> {}",
+                    supplierProfit, supplierNewProfit, consumerProfit, consumerNewProfit);
+            throw new BusinessException("The client's profit will fall below -1000");
+        }
+
         Order order = orderMapper.toEntity(request);
         order.setSupplier(supplier);
         order.setConsumer(consumer);
@@ -99,34 +112,12 @@ public class OrderServiceImpl implements OrderService {
         try {
             log.info("Order processing started: id={}", orderId);
 
-            BigDecimal supplierCurrentProfit = orderRepository.calculateClientTotalProfit(order.getSupplier().getId());
-            BigDecimal consumerCurrentProfit = orderRepository.calculateClientTotalProfit(order.getConsumer().getId());
-
-            BigDecimal supplierNewProfit = supplierCurrentProfit.add(order.getPrice());
-            BigDecimal consumerNewProfit = consumerCurrentProfit.subtract(order.getPrice());
-
-            if (supplierNewProfit.compareTo(BigDecimal.valueOf(-1000)) < 0 ||
-                consumerNewProfit.compareTo(BigDecimal.valueOf(-1000)) < 0) {
-
-                log.warn("Blocking order {} because client's profit will fall below -1000. " +
-                         "Supplier: {} -> {}, Consumer: {} -> {}",
-                        orderId, supplierCurrentProfit, supplierNewProfit,
-                        consumerCurrentProfit, consumerNewProfit);
-
-                order.setStatus(OrderStatus.FAILED);
-                order.setEndProcessingTime(LocalDateTime.now());
-                orderRepository.save(order);
-                return;
-            }
-
             simulateProcessingDelay();
 
             order.setStatus(OrderStatus.COMPLETED);
             order.setEndProcessingTime(LocalDateTime.now());
             orderRepository.save(order);
-            log.info("Order completed successfully: id={}, supplier profit: {} -> {}, consumer profit: {} -> {}",
-                    orderId, supplierCurrentProfit, supplierNewProfit,
-                    consumerCurrentProfit, consumerNewProfit);
+            log.info("Order completed successfully: id={}", orderId);
         } catch (Exception e) {
             order.setStatus(OrderStatus.FAILED);
             order.setEndProcessingTime(LocalDateTime.now());
